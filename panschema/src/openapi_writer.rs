@@ -7,9 +7,10 @@
 //! JSON-Schema location) to `#/components/schemas/<Class>` (the OpenAPI one),
 //! then wraps them in a minimal `openapi`/`info`/`components` envelope.
 //!
-//! LinkML models the *data model*, not HTTP operations, so this emits schema
-//! components only — the `paths`/operations layer is expected to come from the
-//! service code (`utoipa`/`aide`) `$ref`-ing these components.
+//! LinkML models the *data model*, not HTTP operations, so a schema alone
+//! gives schema components only. [`OpenApiWriter::with_operations`] adds the
+//! `paths` of a service over the schema's records (see
+//! [`crate::openapi_operations`]).
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -18,26 +19,82 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::io::{IoError, IoResult, Writer};
+use crate::json_schema_writer::{Projection, build_class_defs, id_optional_def};
 use crate::linkml::SchemaDefinition;
+use crate::manifest::OperationsConfig;
+use crate::openapi_operations::add_operations;
+use crate::server_assigned::{server_assigned_issues, server_assigned_slots};
 
-/// Writer for an OpenAPI 3.1 document (`.json`) carrying `components/schemas`.
-pub struct OpenApiWriter;
+/// Writer for an OpenAPI 3.1 document (`.json`): the schema's classes as
+/// `components/schemas`, and the paths of a service over them when it is
+/// given [`with_operations`](Self::with_operations).
+#[derive(Default)]
+pub struct OpenApiWriter {
+    operations: Option<OperationsConfig>,
+}
 
 impl OpenApiWriter {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
-}
 
-impl Default for OpenApiWriter {
-    fn default() -> Self {
-        Self::new()
+    /// Describe a service's operations too, as a manifest's
+    /// `[generate.<name>.operations]` configures them.
+    ///
+    /// ```
+    /// use panschema::linkml::SchemaDefinition;
+    /// use panschema::manifest::{OperationsConfig, RootOperations};
+    /// use panschema::openapi_writer::OpenApiWriter;
+    ///
+    /// let schema: SchemaDefinition = serde_norway::from_str(
+    ///     "
+    /// id: https://example.org/depot
+    /// name: depot
+    /// classes:
+    ///   Depot:
+    ///     tree_root: true
+    ///     attributes:
+    ///       shipments: {range: Shipment, multivalued: true, inlined_as_list: true}
+    ///   Shipment:
+    ///     attributes:
+    ///       id: {identifier: true}
+    /// ",
+    /// )?;
+    /// let root = RootOperations { prefix: "/v2".to_string() };
+    /// let operations = OperationsConfig {
+    ///     roots: [("Depot".to_string(), root)].into(),
+    /// };
+    ///
+    /// let document = OpenApiWriter::new().with_operations(operations).document(&schema)?;
+    /// let list = &document["paths"]["/v2/shipments"]["get"];
+    /// assert_eq!(list["operationId"], "listShipments");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn with_operations(mut self, operations: OperationsConfig) -> Self {
+        self.operations = Some(operations);
+        self
+    }
+
+    /// The document [`write`](Writer::write) writes. Refused when the
+    /// `server_assigned` annotation on a class's slot is defective, or the operations and the
+    /// schema do not fit together.
+    pub fn document(&self, schema: &SchemaDefinition) -> IoResult<Value> {
+        let issues = server_assigned_issues(schema);
+        if let Some(issue) = issues.iter().find(|issue| issue.governs) {
+            return Err(IoError::Write(issue.message()));
+        }
+        let mut document = build_openapi(schema);
+        if let Some(operations) = &self.operations {
+            add_operations(&mut document, schema, operations)
+                .map_err(|e| IoError::Write(e.to_string()))?;
+        }
+        Ok(document)
     }
 }
 
 impl Writer for OpenApiWriter {
     fn write(&self, schema: &SchemaDefinition, output: &Path) -> IoResult<()> {
-        let doc = build_openapi(schema);
+        let doc = self.document(schema)?;
         crate::io::ensure_output_parent(output)?;
         let file = File::create(output).map_err(IoError::Io)?;
         serde_json::to_writer_pretty(BufWriter::new(file), &doc)
@@ -55,10 +112,8 @@ impl Writer for OpenApiWriter {
 /// `openapi`/`info`/`components` envelope. `info.title` is the schema's title
 /// (or name); `info.version` its `version` (or `0.0.0` when unset).
 pub fn build_openapi(schema: &SchemaDefinition) -> Value {
-    let mut schemas = crate::json_schema_writer::build_class_defs(schema);
-    for def in schemas.values_mut() {
-        retarget_refs(def);
-    }
+    let mut schemas = components(schema, Projection::Record);
+    mark_server_assigned(&mut schemas, schema);
 
     let title = schema.title.clone().unwrap_or_else(|| schema.name.clone());
     let version = schema
@@ -73,23 +128,56 @@ pub fn build_openapi(schema: &SchemaDefinition) -> Value {
     })
 }
 
-/// Rewrite every `$ref` pointing at the JSON-Schema `#/$defs/<Class>` location
-/// to the OpenAPI `#/components/schemas/<Class>` one, in place and recursively.
-fn retarget_refs(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            for (key, v) in map.iter_mut() {
-                if key == "$ref"
-                    && let Value::String(r) = v
-                    && let Some(rest) = r.strip_prefix("#/$defs/")
+/// Each class's object as a component, its `$ref`s to other components.
+pub(crate) fn components(
+    schema: &SchemaDefinition,
+    projection: Projection,
+) -> serde_json::Map<String, Value> {
+    let mut components = build_class_defs(schema, projection);
+    components.values_mut().for_each(retarget_refs);
+    components
+}
+
+/// Mark each slot the server assigns `readOnly` in every component of its
+/// class.
+fn mark_server_assigned(schemas: &mut serde_json::Map<String, Value>, schema: &SchemaDefinition) {
+    for class in schema.classes.keys() {
+        let assigned = server_assigned_slots(schema, class);
+        for name in [class.clone(), id_optional_def(class)] {
+            for slot in assigned.keys() {
+                if let Some(Value::Object(property)) = schemas
+                    .get_mut(&name)
+                    .and_then(|component| component["properties"].get_mut(slot))
                 {
-                    *r = format!("#/components/schemas/{rest}");
-                } else {
-                    retarget_refs(v);
+                    property.insert("readOnly".to_string(), json!(true));
                 }
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(retarget_refs),
+    }
+}
+
+/// Rewrite every `$ref` pointing at the JSON-Schema `#/$defs/<Class>` location
+/// to the OpenAPI `#/components/schemas/<Class>` one, in place and recursively.
+fn retarget_refs(value: &mut Value) {
+    visit_refs(value, &mut |target| {
+        if let Some(rest) = target.strip_prefix("#/$defs/") {
+            *target = format!("#/components/schemas/{rest}");
+        }
+    });
+}
+
+/// Call `visit` on the target of every `$ref` in `value`, at any depth.
+pub(crate) fn visit_refs(value: &mut Value, visit: &mut impl FnMut(&mut String)) {
+    match value {
+        Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                match value {
+                    Value::String(target) if key == "$ref" => visit(target),
+                    _ => visit_refs(value, visit),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| visit_refs(item, visit)),
         _ => {}
     }
 }
@@ -178,6 +266,21 @@ classes:
             !serde_json::to_string(&doc).unwrap().contains("#/$defs/"),
             "all $refs must be retargeted to #/components/schemas/"
         );
+    }
+
+    #[test]
+    fn a_description_that_reads_like_a_reference_is_left_alone() {
+        let mut schema = cellar_schema();
+        let text = "#/$defs/Wine is where JSON Schema keeps it";
+        schema
+            .classes
+            .get_mut("Wine")
+            .expect("the class")
+            .description = Some(text.to_string());
+
+        let doc = build_openapi(&schema);
+
+        assert_eq!(doc["components"]["schemas"]["Wine"]["description"], text);
     }
 
     #[test]

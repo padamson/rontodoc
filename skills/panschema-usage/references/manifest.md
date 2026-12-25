@@ -71,7 +71,8 @@ are manifest-relative.
 | `postgres` | Postgres DDL — **the key is `postgres`, there is no `sql`** |
 | `shacl` | SHACL shapes graph |
 | `json_schema` | JSON Schema — **underscore**, though the CLI flag is `--format json-schema` |
-| `openapi` | OpenAPI 3.1 `components/schemas` |
+| `openapi` | OpenAPI 3.1 `components/schemas`, and `paths` when the entry has `operations` |
+| `operations` | **A table**, only beside `openapi`: the service the document describes. See below |
 | `ttl` | OWL/Turtle |
 | `jsonld` | JSON-LD |
 | `rdfxml` | RDF/XML |
@@ -109,6 +110,41 @@ output regenerated from scratch on each run, so `generate` owns it. A
 migration directory is append-only — a runner checksums each file it has
 applied and aborts when the bytes change — so `generate` never writes there.
 Run `panschema migrate` to add to it.
+
+### `[generate.<name>.operations]` — a service's paths
+
+```toml
+[generate.depot]
+openapi = "api/openapi.json"
+
+[generate.depot.operations.roots.Depot]
+prefix = "/v2"
+```
+
+Each key under `roots` is a `tree_root` class; a root left out of it has
+the prefix `""`. Every class with an identifier that a root holds inline in
+a multivalued slot gets a list at
+`<prefix>/<slot>` and read, put, and delete at `<prefix>/<slot>/{id}`.
+`prefix` is `""`, or a path that begins with `/` and does not end
+with one. `generate` warns with the reason for each held class that gets no
+paths (no identifier, abstract, held in two places), for identified records
+that another record holds rather than a root, and for a schema with no
+`tree_root` class. It refuses the entry
+when two classes would share a URL or a schema class has the name of a
+component the document adds, such as `ShipmentInput`.
+
+Mark what the server fills in on the schema's slots, so that no client can
+send it:
+
+```yaml
+revision: {range: integer, annotations: {server_assigned: revision}}
+created_at: {range: datetime, annotations: {server_assigned: created_at}}
+updated_at: {range: datetime, annotations: {server_assigned: updated_at}}
+```
+
+Such a slot is `readOnly` in the record and absent from the request's
+component. A class with a `revision` slot also gets an `ETag`, and a stale
+`If-Match` answers `412` with the current record.
 
 ## `[check.<name>]` — what gets verified
 

@@ -52,7 +52,7 @@ Rust's default, and is a bug in panschema.
   slot name defined at several sites, which would mint one RDF property
   IRI), untyped slots, types whose `base` LinkML does not know (or root
   types with none), rule constants that name no permissible value of
-  their slot's enum, defective `asserts_absence`/`expand_against`/`records_version_of`/`asserts_value`/`asserts_empty`/`bounds_count_of` declarations,
+  their slot's enum, defective `asserts_absence`/`expand_against`/`records_version_of`/`asserts_value`/`asserts_empty`/`bounds_count_of`/`server_assigned` declarations,
   and instance-data violations. It does *not* promote
   unprojected-construct, Postgres-skip, or SHACL-skip warnings to errors.
 - **Pointing at a record in another graph.** In instance data, a
@@ -159,7 +159,7 @@ references that leave a dataset stays on stderr. Every kind:
 | An `asserts_empty` claim | `empty-claim/has-value`, `empty-claim/slot-not-carried`, `empty-claim/not-among`, `empty-claim/uncheckable`, `empty-claim/unchecked` |
 | A record over its `bounds_count_of` bound | `count-bound/exceeded` |
 | Datasets that overlap (a note) | `dataset/iri-collision`, `dataset/unintended-split` |
-| A schema defect bare `verify --strict` refuses | `schema/unmodeled-construct`, `schema/dangling-reference`, `schema/property-iri-collision`, `schema/class-iri-collision`, `schema/untyped-slot`, `schema/type-without-base`, `schema/impossible-rule-value`, `absence-claim/invalid-declaration`, `anchor-expansion/invalid-declaration`, `version-pin/invalid-declaration`, `value-claim/invalid-declaration`, `empty-claim/invalid-declaration`, `count-bound/invalid-declaration` |
+| A schema defect bare `verify --strict` refuses | `schema/unmodeled-construct`, `schema/dangling-reference`, `schema/property-iri-collision`, `schema/class-iri-collision`, `schema/untyped-slot`, `schema/type-without-base`, `schema/impossible-rule-value`, `absence-claim/invalid-declaration`, `anchor-expansion/invalid-declaration`, `version-pin/invalid-declaration`, `value-claim/invalid-declaration`, `empty-claim/invalid-declaration`, `count-bound/invalid-declaration`, `server-assigned/invalid-declaration` |
 | Any other schema load warning | `schema/construct-dropped`, `schema/root-overrides-import`, `schema/identifier-key-conflict`, `schema/unique-key-names-no-slot`, `schema/unexpandable-uri`, `schema/specialization-without-parent`, `schema/unmodeled-annotation-nesting`, `schema/unknown-panschema-annotation`, `schema/multiple-tree-roots`, and `schema/no-tree-root` (from `panschema-model`'s `load_dataset` only) |
 | The entry's `[check.<name>]` policy (a note) | `check/no-resolve-against`, `check/sibling-declares-no-datasets` |
 

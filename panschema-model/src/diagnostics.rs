@@ -2276,6 +2276,18 @@ pub const SLOT_SEMANTICS_FAMILIES: &[SlotSemanticsFamily] = &[
         invalid_declaration_kind: kind::COUNT_BOUND_INVALID_DECLARATION,
         sibling_check: None,
     },
+    SlotSemanticsFamily {
+        noun: "server-assigned",
+        annotation: "server_assigned",
+        issues: |schema| {
+            crate::server_assigned::server_assigned_issues(schema)
+                .iter()
+                .map(|i| i.message())
+                .collect()
+        },
+        invalid_declaration_kind: kind::SERVER_ASSIGNED_INVALID_DECLARATION,
+        sibling_check: None,
+    },
 ];
 
 /// A claim a dataset alone fails, whichever family states it: the
@@ -9820,6 +9832,11 @@ classes:
             (kind::VALUE_CLAIM_INVALID_DECLARATION, families),
             (kind::EMPTY_CLAIM_INVALID_DECLARATION, families),
             (kind::COUNT_BOUND_INVALID_DECLARATION, families),
+            (
+                kind::SERVER_ASSIGNED_INVALID_DECLARATION,
+                "name: s\nclasses:\n  C:\n    attributes:\n      rev:\n        range: integer\n\
+                 \x20       annotations:\n          server_assigned: version\n",
+            ),
         ];
         for (expected, yaml) in raising {
             let load = schema_load_diagnostics(&parse(yaml));
@@ -9882,6 +9899,7 @@ classes:
                 kind::VALUE_CLAIM_INVALID_DECLARATION,
                 kind::EMPTY_CLAIM_INVALID_DECLARATION,
                 kind::COUNT_BOUND_INVALID_DECLARATION,
+                kind::SERVER_ASSIGNED_INVALID_DECLARATION,
             ])
         );
         assert_eq!(
@@ -9919,7 +9937,8 @@ classes:
         // claim): the shared category counts each.
         let schema = parse(
             "id: https://example.org/t\nname: t\nclasses:\n  Bench:\n    slots: [anchor, pinned, \
-             claims, empties, capped]\nslots:\n  \
+             claims, empties, capped, rev]\nslots:\n  \
+             rev:\n    range: integer\n    annotations:\n      server_assigned: version\n  \
              empties:\n    range: string\n    annotations:\n      asserts_empty:\n        value: null\n  \
              capped:\n    range: integer\n    annotations:\n      bounds_count_of:\n        value: null\n  \
              anchor:\n    range: uri\n    annotations:\n      expand_against: anchor\n  \
@@ -9942,6 +9961,7 @@ classes:
             ("asserts_value", "value-claim/invalid-declaration"),
             ("asserts_empty", "empty-claim/invalid-declaration"),
             ("bounds_count_of", "count-bound/invalid-declaration"),
+            ("server_assigned", "server-assigned/invalid-declaration"),
         ] {
             assert!(
                 load.iter().any(|m| m.kind == family_kind

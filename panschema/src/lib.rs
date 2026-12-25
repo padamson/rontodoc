@@ -13,7 +13,7 @@ pub mod io;
 // The model crate owns these; re-exported at the paths they have always had.
 pub use panschema_model::{
     defaults, diagnostics, findings, import_resolve, instances, linkml, linkml_resolve,
-    merged_schema, primitives, rules, validate, yaml_reader,
+    merged_schema, primitives, rules, server_assigned, validate, yaml_reader,
 };
 pub mod json_schema_writer;
 pub mod labels;
@@ -23,6 +23,7 @@ pub mod manifest;
 /// Backs the `mdbook-panschema` binary; not part of the conversion API.
 #[doc(hidden)]
 pub mod mdbook;
+pub mod openapi_operations;
 pub mod openapi_writer;
 pub mod owl_model;
 pub mod owl_reader;

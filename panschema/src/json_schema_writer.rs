@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 use crate::io::{IoError, IoResult, Writer};
 use crate::linkml::{ClassDefinition, SchemaDefinition, SlotDefinition};
 use crate::linkml_resolve::Holding;
+use crate::server_assigned::{ServerAssigned, server_assigned_slots};
 
 /// The JSON Schema dialect the emitted documents declare.
 const DIALECT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -87,7 +88,7 @@ impl Writer for JsonSchemaWriter {
 /// come out in `serde_json::Map` (sorted) order, and `required` follows the
 /// resolver's alphabetical slot order, so the output is byte-stable.
 pub fn build_json_schema(schema: &SchemaDefinition) -> Value {
-    let defs = build_class_defs(schema);
+    let defs = build_class_defs(schema, Projection::Record);
 
     let mut root = serde_json::Map::new();
     root.insert("$schema".to_string(), json!(DIALECT_2020_12));
@@ -101,17 +102,67 @@ pub fn build_json_schema(schema: &SchemaDefinition) -> Value {
     Value::Object(root)
 }
 
+/// What a class's object describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Projection {
+    /// The record as it is stored and returned.
+    Record,
+    /// What a client sends to store it: without the slots the server
+    /// assigns, and requiring none that holds identified parts, which an
+    /// update leaves out.
+    Request,
+}
+
+impl Projection {
+    /// The slots of `class` its object leaves out.
+    fn left_out(self, schema: &SchemaDefinition, class: &str) -> BTreeMap<String, ServerAssigned> {
+        match self {
+            Projection::Record => BTreeMap::new(),
+            Projection::Request => server_assigned_slots(schema, class),
+        }
+    }
+
+    /// Whether its object requires `slot`, one it does not leave out.
+    fn requires(self, schema: &SchemaDefinition, slot: &SlotDefinition) -> bool {
+        crate::linkml_resolve::effective_cardinality(slot).required
+            && !(self == Projection::Request && holds_identified_parts(slot, schema))
+    }
+}
+
+/// Whether `slot` holds records inline, of its range or of a member of its
+/// union, that have identifiers of their own.
+fn holds_identified_parts(slot: &SlotDefinition, schema: &SchemaDefinition) -> bool {
+    let ranges: Vec<_> = if slot.any_of.is_empty() {
+        vec![slot.range.as_deref()]
+    } else {
+        slot.any_of.iter().map(|b| b.range.as_deref()).collect()
+    };
+    ranges
+        .into_iter()
+        .flatten()
+        .filter_map(|range| schema.classes.get(range))
+        .any(|class| {
+            let slots = crate::linkml_resolve::resolve_effective_slots(class, schema);
+            slots.values().any(|slot| slot.identifier)
+                && crate::linkml_resolve::is_inlined(slot, &slots)
+        })
+}
+
 /// Build one closed `object` schema per class, keyed by class name — the
 /// `$defs` map. `$ref`s between classes point at `#/$defs/<Class>`; the OpenAPI
 /// writer retargets those to `#/components/schemas/<Class>`. Deterministic
 /// (`serde_json::Map` and the resolver's slot order are both sorted).
-pub(crate) fn build_class_defs(schema: &SchemaDefinition) -> serde_json::Map<String, Value> {
+pub(crate) fn build_class_defs(
+    schema: &SchemaDefinition,
+    projection: Projection,
+) -> serde_json::Map<String, Value> {
     let mut defs = serde_json::Map::new();
     let mut dict_held = BTreeMap::new();
 
     for (class_name, class_def) in &schema.classes {
         let mut properties = serde_json::Map::new();
         let mut required: Vec<Value> = Vec::new();
+        let left_out = projection.left_out(schema, class_name);
 
         // Effective slots: the same resolver the HTML/Rust/Postgres writers
         // use, so JSON Schema describes the same shape (inherited, mixed-in,
@@ -119,9 +170,11 @@ pub(crate) fn build_class_defs(schema: &SchemaDefinition) -> serde_json::Map<Str
         for (slot_name, resolved) in
             crate::linkml_resolve::resolve_effective_slots_with_provenance(class_def, schema)
         {
-            let cardinality = crate::linkml_resolve::effective_cardinality(&resolved.definition);
-            let property = slot_property(&resolved.definition, schema, &mut dict_held);
-            if cardinality.required {
+            if left_out.contains_key(&slot_name) {
+                continue;
+            }
+            let property = slot_property(&resolved.definition, schema, projection, &mut dict_held);
+            if projection.requires(schema, &resolved.definition) {
                 properties.insert(slot_name.clone(), property);
                 required.push(Value::String(slot_name));
             } else if resolved.definition.designates_type {
@@ -164,7 +217,7 @@ pub(crate) fn build_class_defs(schema: &SchemaDefinition) -> serde_json::Map<Str
 
 /// The `$defs` name of a class's variant whose identifier is optional, the
 /// value schema of a dict entry; LinkML's own generator names it this way.
-fn id_optional_def(class_name: &str) -> String {
+pub(crate) fn id_optional_def(class_name: &str) -> String {
     format!("{class_name}__identifier_optional")
 }
 
@@ -178,6 +231,7 @@ fn id_optional_def(class_name: &str) -> String {
 fn slot_property(
     slot: &SlotDefinition,
     schema: &SchemaDefinition,
+    projection: Projection,
     dict_held: &mut BTreeMap<String, String>,
 ) -> Value {
     let multivalued = crate::linkml_resolve::effective_cardinality(slot).multivalued;
@@ -198,13 +252,15 @@ fn slot_property(
         Holding::Dict(key) => {
             dict_held.insert(range.clone(), key.clone());
             let entry = json!({ "$ref": format!("#/$defs/{}", id_optional_def(range)) });
+            let left_out = projection.left_out(schema, range);
             let bare = crate::linkml_resolve::compact_dict_slot(&range_slots)
+                .filter(|open| !left_out.contains_key(*open))
                 .and_then(|open| bare_value_schema(&range_slots[open], schema));
             // An entry with a null body is a record carrying only its key,
             // so it stands only where the class requires nothing else
             // (`conformance/probe_json_schema_null.py`).
             let key_only = range_slots.iter().all(|(name, slot)| {
-                name == key || !crate::linkml_resolve::effective_cardinality(slot).required
+                name == key || left_out.contains_key(name) || !projection.requires(schema, slot)
             });
             let mut branches = vec![entry];
             branches.extend(bare);
@@ -227,7 +283,9 @@ fn slot_property(
 fn or_null(property: Value) -> Value {
     match property {
         Value::Object(mut obj) => {
+            // An `enum` would still refuse the null its `type` let in.
             if !obj.contains_key("anyOf")
+                && !obj.contains_key("enum")
                 && let Some(kind @ Value::String(_)) = obj.get_mut("type")
             {
                 *kind = json!([kind.take(), "null"]);
@@ -253,7 +311,7 @@ fn null_schema() -> Value {
 }
 
 /// The class a slot's single `range` names, when it names one.
-fn class_range<'s>(
+pub(crate) fn class_range<'s>(
     slot: &SlotDefinition,
     schema: &'s SchemaDefinition,
 ) -> Option<(&'s String, &'s ClassDefinition)> {
@@ -344,14 +402,16 @@ fn value_schema(
     let range = slot.range.as_deref().unwrap_or("string");
 
     // Enum range → the permissible values as a JSON `enum` (BTreeMap key order,
-    // so the list is deterministic).
+    // so the list is deterministic), beside the type they share, as
+    // `gen-json-schema` writes it; a code generator reads an untyped one as
+    // any JSON.
     if let Some(enum_def) = schema.enums.get(range) {
         let values: Vec<Value> = enum_def
             .permissible_values
             .keys()
             .map(|k| json!(k))
             .collect();
-        return json!({ "enum": values });
+        return json!({ "type": "string", "enum": values });
     }
     // Class range → a `$ref` to its `$def`.
     if schema.classes.contains_key(range) {
@@ -613,7 +673,7 @@ enums:
         // Enum range → the permissible values as a JSON `enum` (sorted).
         assert_eq!(
             without_null(&wine["properties"]["color"]),
-            json!({ "enum": ["red", "rose", "white"] })
+            json!({ "type": "string", "enum": ["red", "rose", "white"] })
         );
         // Class range → a `$ref` to its `$def`; multivalued → array of `$ref`.
         assert_eq!(
@@ -866,7 +926,10 @@ classes:
             ),
             (
                 "status",
-                json!({ "anyOf": [{ "enum": ["open", "sealed"] }, { "type": "null" }] }),
+                json!({ "anyOf": [
+                    { "type": "string", "enum": ["open", "sealed"] },
+                    { "type": "null" }
+                ] }),
             ),
             (
                 "holder",

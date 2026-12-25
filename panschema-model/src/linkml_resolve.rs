@@ -1057,38 +1057,60 @@ pub fn is_inlined<'a>(
 /// holder. A slot that only references the class holds none of its
 /// records, a `tree_root`'s included.
 pub fn inlining_holders(schema: &SchemaDefinition, class_name: &str) -> BTreeSet<String> {
-    let resolved: BTreeMap<&String, BTreeMap<String, ResolvedSlot>> = schema
-        .classes
-        .iter()
-        .map(|(name, class)| (name, resolve_effective_slots_with_provenance(class, schema)))
-        .collect();
-    let mut inlined_by: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for (holder, slots) in &resolved {
-        for rs in slots.values() {
-            for range in rs.effective_ranges() {
-                if let Some(range_slots) = resolved.get(range)
-                    && is_inlined(
-                        &rs.definition,
-                        range_slots.iter().map(|(name, r)| (name, &r.definition)),
-                    )
-                {
-                    inlined_by.entry(range).or_default().insert(holder);
+    InliningHolders::new(schema).of(class_name)
+}
+
+/// [`inlining_holders`] of any class of a schema, resolving its slots once
+/// however many classes are asked about.
+pub struct InliningHolders<'s> {
+    schema: &'s SchemaDefinition,
+    /// The classes with a slot that inlines each class itself.
+    inlined_by: BTreeMap<String, BTreeSet<&'s str>>,
+}
+
+impl<'s> InliningHolders<'s> {
+    pub fn new(schema: &'s SchemaDefinition) -> Self {
+        let resolved: BTreeMap<&String, BTreeMap<String, ResolvedSlot>> = schema
+            .classes
+            .iter()
+            .map(|(name, class)| (name, resolve_effective_slots_with_provenance(class, schema)))
+            .collect();
+        let mut inlined_by: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+        for (holder, slots) in &resolved {
+            for rs in slots.values() {
+                for range in rs.effective_ranges() {
+                    if let Some(range_slots) = resolved.get(range)
+                        && is_inlined(
+                            &rs.definition,
+                            range_slots.iter().map(|(name, r)| (name, &r.definition)),
+                        )
+                    {
+                        inlined_by
+                            .entry(range.to_string())
+                            .or_default()
+                            .insert(holder);
+                    }
                 }
             }
         }
+        InliningHolders { schema, inlined_by }
     }
-    let mut holders = BTreeSet::new();
-    let mut held = vec![class_name.to_string()];
-    while let Some(class) = held.pop() {
-        for (ancestor, _) in class_ancestors(schema, &class) {
-            for holder in inlined_by.get(ancestor).into_iter().flatten() {
-                if holders.insert((*holder).to_string()) {
-                    held.push((*holder).to_string());
+
+    /// The classes whose records can hold a `class_name` record inline.
+    pub fn of(&self, class_name: &str) -> BTreeSet<String> {
+        let mut holders = BTreeSet::new();
+        let mut held = vec![class_name.to_string()];
+        while let Some(class) = held.pop() {
+            for (ancestor, _) in class_ancestors(self.schema, &class) {
+                for holder in self.inlined_by.get(ancestor).into_iter().flatten() {
+                    if holders.insert((*holder).to_string()) {
+                        held.push((*holder).to_string());
+                    }
                 }
             }
         }
+        holders
     }
-    holders
 }
 
 /// How a class-ranged slot holds the records it names.

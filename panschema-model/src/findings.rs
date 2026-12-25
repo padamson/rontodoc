@@ -186,6 +186,9 @@ pub mod kind {
         /// A slot's `bounds_count_of` declaration the schema cannot honor.
         COUNT_BOUND_INVALID_DECLARATION = "count-bound/invalid-declaration";
 
+        /// A slot's `server_assigned` declaration the schema cannot honor.
+        SERVER_ASSIGNED_INVALID_DECLARATION = "server-assigned/invalid-declaration";
+
         /// One IRI minted by more than one dataset.
         DATASET_IRI_COLLISION = "dataset/iri-collision";
         /// One record that several datasets define and scope apart.

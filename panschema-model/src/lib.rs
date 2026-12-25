@@ -91,6 +91,7 @@ pub mod linkml_resolve;
 pub mod merged_schema;
 pub mod primitives;
 pub mod rules;
+pub mod server_assigned;
 pub mod validate;
 pub mod yaml_reader;
 

@@ -8745,3 +8745,143 @@ fn mdbook_panschema_prints_the_authoring_book_and_exits_2_when_it_cannot_run() {
         "--authoring builds nothing, so the flags are refused together; stderr:\n{stderr}"
     );
 }
+
+/// A consumer of the depot schema whose manifest ends with `generate`.
+fn depot_consumer(schema: &str, generate: &str) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    write_pkg(
+        &tmp.path().join("depot"),
+        "depot",
+        "0.1.0",
+        "depot.yaml",
+        schema,
+    );
+    fs::write(
+        tmp.path().join("panschema.toml"),
+        format!("[schemas]\ndepot = {{ path = \"depot\" }}\n\n{generate}"),
+    )
+    .expect("write manifest");
+    tmp
+}
+
+const DEPOT_SERVICE: &str = include_str!("../fixtures/depot_service.yaml");
+
+/// The path templates of the OpenAPI document at `openapi.json`.
+fn openapi_paths(consumer: &Path) -> Vec<String> {
+    let text = fs::read_to_string(consumer.join("openapi.json")).expect("read the document");
+    let doc: serde_json::Value = serde_json::from_str(&text).expect("the document is JSON");
+    doc.get("paths")
+        .and_then(|paths| paths.as_object())
+        .map(|paths| paths.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn an_operations_section_adds_the_paths_of_what_a_root_holds_and_check_covers_them() {
+    let with_unnamed_records = DEPOT_SERVICE.replace(
+        "      carriers:",
+        "      remarks: {range: Note, multivalued: true, inlined_as_list: true}\n      carriers:",
+    );
+    let tmp = depot_consumer(
+        &with_unnamed_records,
+        "[generate.depot]\nopenapi = \"openapi.json\"\n\n\
+         [generate.depot.operations.roots.Depot]\nprefix = \"/v2\"\n",
+    );
+    let consumer = tmp.path();
+
+    let out = run_in(consumer, &["generate"]);
+    assert!(out.status.success(), "stderr: {}", stderr_of(&out));
+    assert_eq!(
+        openapi_paths(consumer),
+        [
+            "/v2/carriers",
+            "/v2/carriers/{id}",
+            "/v2/products",
+            "/v2/products/{id}",
+            "/v2/shipments",
+            "/v2/shipments/{id}",
+        ]
+    );
+    let stderr = stderr_of(&out);
+    for slot in ["`remarks`", "`parcels`"] {
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line.starts_with("warning:") && line.contains(slot)),
+            "{slot}, whose records get no paths, is named; stderr: {stderr}"
+        );
+    }
+    assert_eq!(
+        run_in(consumer, &["generate", "--check"]).status.code(),
+        Some(0),
+        "a fresh document has not drifted"
+    );
+
+    let document = consumer.join("openapi.json");
+    let mut edited = fs::read(&document).expect("read the document");
+    edited.push(b'\n');
+    fs::write(&document, edited).expect("edit the document");
+    let out = run_in(consumer, &["generate", "--check"]);
+    let stderr = stderr_of(&out);
+    assert_eq!(
+        (out.status.code(), stderr.contains("openapi.json")),
+        (FOUND, true),
+        "(exit code, names the document) for one changed byte; stderr: {stderr}"
+    );
+}
+
+#[test]
+fn without_an_operations_section_the_openapi_document_has_no_paths() {
+    let tmp = depot_consumer(
+        DEPOT_SERVICE,
+        "[generate.depot]\nopenapi = \"openapi.json\"\n",
+    );
+
+    let out = run_in(tmp.path(), &["generate"]);
+
+    assert!(out.status.success(), "stderr: {}", stderr_of(&out));
+    assert_eq!(openapi_paths(tmp.path()), Vec::<String>::new());
+}
+
+/// Each defect stops the entry before any of its outputs is written, though
+/// the Rust module is written ahead of the document.
+#[test]
+fn a_document_that_cannot_be_written_stops_the_entry_before_any_output() {
+    let clash = DEPOT_SERVICE.replace(
+        "  Note:\n",
+        "  ShipmentInput:\n    attributes:\n      text: {}\n  Note:\n",
+    );
+    let unknown = DEPOT_SERVICE.replace("server_assigned: revision", "server_assigned: version");
+    for (schema, root, named) in [
+        (clash.as_str(), "Depot", "class `ShipmentInput`"),
+        (unknown.as_str(), "Depot", "slot `revision`"),
+        (DEPOT_SERVICE, "Warehouse", "names `Warehouse`"),
+    ] {
+        let tmp = depot_consumer(
+            schema,
+            &format!(
+                "[generate.depot]\nrust = \"depot.rs\"\nopenapi = \"openapi.json\"\n\n\
+                 [generate.depot.operations.roots.{root}]\nprefix = \"/v2\"\n"
+            ),
+        );
+
+        let out = run_in(tmp.path(), &["generate"]);
+
+        let stderr = stderr_of(&out);
+        let error = stderr
+            .lines()
+            .skip_while(|line| !line.starts_with("Error"))
+            .collect::<String>();
+        assert_eq!(
+            (
+                out.status.code(),
+                error.contains(named),
+                tmp.path().join("depot.rs").exists(),
+                tmp.path().join("openapi.json").exists(),
+            ),
+            (COULD_NOT_RUN, true, false, false),
+            "(exit code, the error says {named}, Rust written, document written); \
+             stderr: {stderr}"
+        );
+    }
+}

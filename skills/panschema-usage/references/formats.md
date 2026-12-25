@@ -18,7 +18,7 @@ reference.
 | `postgres` | file | DDL. A class declared `abstract` or `mixin: true` gets no table; a mixin's columns land on each class listing it. Skips a class using `is_a` or a polymorphic `any_of`, and one whose slot ranges over a class with no table, with a warning per skip that `--strict` does not refuse, so read the output for a missing table |
 | `shacl` | file | Shapes graph, separate artifact from the OWL output; each concrete class's shape is closed, so an undeclared property fails |
 | `json-schema` | file | Draft 2020-12. Manifest key is `json_schema` |
-| `openapi` | file | OpenAPI 3.1, `components/schemas` only — no `paths` |
+| `openapi` | file | OpenAPI 3.1, `components/schemas`. A manifest's `operations` section adds a service's `paths`; `--format openapi` alone never does |
 
 Inputs: OWL/Turtle (`.ttl`, `.turtle`) and LinkML YAML (`.yaml`, `.yml`).
 There is no JSON, JSON-LD or RDF/XML *reader*.

@@ -29,7 +29,7 @@ Think of it as **pandoc for data modeling** — a single tool that speaks all mo
 - **Postgres DDL**: `generate --format postgres` emits `CREATE TABLE`/`CREATE TYPE` DDL from the same LinkML schema your Rust structs come from — no hand-written SQL to keep in sync
 - **Versioned migrations**: `migrate --schema schema.yaml --migrations db/migrations/` writes that DDL as a migration file a checksumming runner can apply — deterministic bytes, append-only, and no database connection
 - **SHACL shapes**: `generate --format shacl` emits a SHACL shapes graph so a schema's value constraints are machine-checkable by any SHACL engine, not just visible in the docs; each concrete class's shape is closed, so a record with a property its class does not declare fails too
-- **JSON Schema / OpenAPI**: `generate --format json-schema` (draft 2020-12) and `--format openapi` (3.1 `components/schemas`) emit a structured-output/API contract from the same LinkML source — an LLM's structured output or a generated TS/Swift client shares the model the Rust types come from
+- **JSON Schema / OpenAPI**: `generate --format json-schema` (draft 2020-12) and `--format openapi` (3.1 `components/schemas`, plus the paths of a service over them when the manifest has an `operations` section) emit a structured-output/API contract from the same LinkML source — an LLM's structured output or a generated TS/Swift client shares the model the Rust types come from
 - **Instance-data verification**: `verify --schema schema.yaml --data data.yaml` checks a LinkML instance-data file against the schema and exits 1 on any violation — a conformance gate for CI or an LLM authoring loop; `verify --entry <name> --data fixture.yaml --strict` checks a fixture as one manifest entry's data against its sibling graphs, so the claims a schema declares can be tested with must-pass and must-fail fixtures; `--message-format json` writes each finding as a line of JSON with a kind a script can match
 
 See [CHANGELOG.md](CHANGELOG.md) for detailed version history.
@@ -101,7 +101,7 @@ Open http://localhost:3000 to view the documentation.
 | SHACL shapes | Full support |
 | Postgres DDL | Partial support (concrete classes, scalars, enums, single-valued class references, and `unique_keys`/`pattern`/value-bound/`rules` constraints) |
 | JSON Schema (draft 2020-12) | Full support |
-| OpenAPI 3.1 (`components/schemas`) | Full support |
+| OpenAPI 3.1 (`components/schemas`, and a service's `paths` from a manifest) | Full support |
 | LinkML YAML | Planned |
 | Markdown | Planned |
 

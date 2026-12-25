@@ -1,0 +1,62 @@
+# The example schema of features 64 to 66: records a service serves, the
+# parts they hold, and the slots the server fills in.
+id: https://example.org/depot
+name: depot
+prefixes:
+  linkml: https://w3id.org/linkml/
+  depot: https://example.org/depot/
+default_prefix: depot
+default_range: string
+imports: [linkml:types]
+classes:
+  Revisioned:
+    mixin: true
+    attributes:
+      revision: {range: integer, annotations: {server_assigned: revision}}
+      created_at: {range: datetime, annotations: {server_assigned: created_at}}
+      updated_at: {range: datetime, annotations: {server_assigned: updated_at}}
+  Depot:
+    tree_root: true
+    mixins: [Revisioned]
+    attributes:
+      id: {identifier: true, range: uriorcurie}
+      name: {required: true}
+      carriers: {range: Carrier, multivalued: true, inlined_as_list: true}
+      products: {range: Product, multivalued: true, inlined_as_list: true}
+      shipments: {range: Shipment, multivalued: true, inlined_as_list: true}
+  Carrier:
+    mixins: [Revisioned]
+    attributes:
+      id: {identifier: true, range: uriorcurie}
+      name: {required: true}
+  Product:
+    mixins: [Revisioned]
+    attributes:
+      id: {identifier: true, range: uriorcurie}
+      name: {required: true}
+      tags: {multivalued: true}
+  Shipment:
+    mixins: [Revisioned]
+    attributes:
+      id: {identifier: true, range: uriorcurie}
+      name: {required: true}
+      carried_by: {range: Carrier, required: true}
+      state: {range: StateEnum, required: true}
+      related: {range: Product, multivalued: true}
+      parcels: {range: Parcel, multivalued: true, inlined_as_list: true}
+      notes: {range: Note, multivalued: true, inlined_as_list: true}
+  Parcel:
+    mixins: [Revisioned]
+    attributes:
+      id: {identifier: true, range: uriorcurie}
+      product: {range: Product, required: true}
+      packed: {range: boolean}
+    unique_keys:
+      parcel_product:
+        unique_key_slots: [product]
+  Note:
+    attributes:
+      text: {required: true}
+enums:
+  StateEnum:
+    permissible_values: {open: {}, sealed: {}}

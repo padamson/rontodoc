@@ -233,7 +233,8 @@ pub struct GenerateConfig {
     /// JSON Schema output file path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub json_schema: Option<PathBuf>,
-    /// OpenAPI 3.1 (`components/schemas`) output file path.
+    /// OpenAPI 3.1 output file path: the schema's `components/schemas`, and
+    /// a service's paths when `operations` is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openapi: Option<PathBuf>,
     /// OWL/Turtle output file path.
@@ -282,6 +283,73 @@ pub struct GenerateConfig {
     /// leaves it alone — `panschema migrate` is what writes into it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migrations: Option<PathBuf>,
+    /// The operations of a service over the schema's records, written to
+    /// the `openapi` output as its paths. Last, since it is a table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operations: Option<OperationsConfig>,
+}
+
+/// The `[generate.<name>.operations]` table: that the `openapi` output
+/// describes a service, and how its URLs begin. An empty table takes every
+/// default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct OperationsConfig {
+    /// Settings for the resources each `tree_root` class holds, by the
+    /// class's name. A root not named here takes the defaults.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub roots: BTreeMap<String, RootOperations>,
+}
+
+impl OperationsConfig {
+    /// What is wrong with the section in an entry that does, or does not,
+    /// write the `openapi` output.
+    fn check(&self, writes_openapi: bool) -> Result<(), String> {
+        if !writes_openapi {
+            return Err(
+                "`operations` describes the paths of the `openapi` output, which this entry \
+                 does not write"
+                    .to_string(),
+            );
+        }
+        self.check_prefixes()
+    }
+
+    /// What is wrong with a prefix no URL could begin with.
+    pub(crate) fn check_prefixes(&self) -> Result<(), String> {
+        let begins_a_url = |prefix: &str| {
+            prefix.is_empty()
+                || prefix
+                    .strip_prefix('/')
+                    .is_some_and(|rest| rest.split('/').all(is_url_segment))
+        };
+        match self.roots.iter().find(|(_, r)| !begins_a_url(&r.prefix)) {
+            Some((root, RootOperations { prefix })) => Err(format!(
+                "`operations.roots` gives `{root}` the prefix `{prefix}`; a prefix is empty, or \
+                 begins with `/`, does not end with one, and needs no escaping in a URL"
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Whether `text` can be one segment of a URL, and of a path template,
+/// unescaped.
+pub(crate) fn is_url_segment(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~'))
+}
+
+/// One `[generate.<name>.operations.roots.<Class>]` table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct RootOperations {
+    /// What the URLs of the root's resources begin with, such as `/v2`.
+    /// Empty by default.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prefix: String,
 }
 
 /// The `[check.<name>]` table — validation policy for one schema's
@@ -378,6 +446,7 @@ impl GenerateConfig {
             linkml_schema: Some(PathBuf::from("x")),
             linkml_data: Some(PathBuf::from("x")),
             migrations: Some(PathBuf::from("x")),
+            operations: Some(OperationsConfig::default()),
         };
         key_names_of(&populated)
     }
@@ -485,6 +554,14 @@ impl FromStr for Manifest {
                         "unsupported rust_time `{value}`: expected `chrono` or `jiff`"
                     ),
                 });
+            }
+            if let Some(operations) = &cfg.operations {
+                operations.check(cfg.openapi.is_some()).map_err(|message| {
+                    ManifestError::InvalidField {
+                        schema: name.clone(),
+                        message,
+                    }
+                })?;
             }
             // Eager too, so a misplaced `{dataset}` stops the run before any
             // output is written.
@@ -1167,6 +1244,42 @@ rust_time = "chrono2"
     }
 
     #[test]
+    fn a_root_prefix_the_urls_could_not_begin_with_is_refused_at_parse() {
+        let parse = |prefix: &str| {
+            Manifest::from_str(&format!(
+                "[schemas]\na = {{ path = \"a\" }}\n[generate.a]\nopenapi = \"o.json\"\n\
+                 [generate.a.operations.roots.R]\nprefix = \"{prefix}\"\n"
+            ))
+        };
+
+        for good in ["", "/v2", "/api/v2.1"] {
+            assert!(parse(good).is_ok(), "`{good}`: {:?}", parse(good));
+        }
+        for bad in ["v2", "/", "/v2/", "/a//b", "/v2/{depot}", "/my api"] {
+            let error = parse(bad).expect_err(bad).to_string();
+            assert!(
+                error.contains(&format!("`{bad}`")) && error.contains("`R`"),
+                "`{error}` names `{bad}` and its root"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_with_no_openapi_output_to_carry_them_are_refused_at_parse() {
+        let error = Manifest::from_str(
+            "[schemas]\na = { path = \"a\" }\n[generate.a]\nrust = \"a.rs\"\n\
+             [generate.a.operations]\n",
+        )
+        .expect_err("refused")
+        .to_string();
+
+        assert!(
+            error.contains("`operations`") && error.contains("`openapi`"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn parses_multiple_schemas() {
         let toml = r#"
 [schemas]
@@ -1817,6 +1930,7 @@ resolve_against = []
             "linkml_schema",
             "linkml_data",
             "migrations",
+            "operations",
         ];
         for key in expected {
             assert!(

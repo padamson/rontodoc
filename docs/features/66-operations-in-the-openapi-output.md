@@ -167,7 +167,7 @@ lists the ones it can return.
 
 | Status | When |
 |---|---|
-| `400` | The body is not JSON |
+| `400` | The body is not JSON, or a query parameter does not fit |
 | `404` | There is no such record, or the caller may not see it |
 | `409` | The identifier or a unique key is taken, or the record is still referred to |
 | `412` | `If-Match` is stale; the current record is in the body |
@@ -187,25 +187,25 @@ schemes.
 
 ### Slice 1: The operations of one resource
 
-**Status:** Not Started
+**Status:** Completed
 
 **User Value:** A client or a server for one kind of record can be generated
 from a document nobody wrote by hand.
 
 **Acceptance Criteria:**
-- [ ] With an `operations` section, the `openapi` output has the paths in the
+- [x] With an `operations` section, the `openapi` output has the paths in the
   table above for each class a root holds directly, and `--check` reports the
   file as drifted when its bytes differ.
-- [ ] Without the section, the output has no paths.
-- [ ] The document passes an OpenAPI 3.1 validator that panschema did not
+- [x] Without the section, the output has no paths.
+- [x] The document passes an OpenAPI 3.1 validator that panschema did not
   write.
-- [ ] A slot marked `server_assigned` is `readOnly` in the record's component
+- [x] A slot marked `server_assigned` is `readOnly` in the record's component
   and absent from the request's.
-- [ ] An unknown `server_assigned` value, or one on a slot whose range does
+- [x] An unknown `server_assigned` value, or one on a slot whose range does
   not fit it, is refused with a message naming the slot.
-- [ ] An enum-ranged slot has `type: string` beside its `enum`, in the
+- [x] An enum-ranged slot has `type: string` beside its `enum`, in the
   OpenAPI and JSON Schema outputs both.
-- [ ] A schema class with the same name as a component the output adds
+- [x] A schema class with the same name as a component the output adds
   (`ShipmentInput`, say) is refused before any output is written, with a
   message naming the class.
 
@@ -215,6 +215,8 @@ from a document nobody wrote by hand.
   `openapi-to-rust` 0.12.0 types the field as arbitrary JSON; with it, the
   field is a Rust enum.
 - `server_assigned` is modeled here, and features 64 and 65 read it.
+- Until slice 2 gives parts their own paths, `generate` warns about each slot
+  that holds identified records within a resource.
 
 ### Slice 2: Parts, roots, and exceptions
 
@@ -274,7 +276,7 @@ leaves out the operations a service does not offer.
 
 | Slice | Priority | Depends On | Status |
 |-------|----------|------------|--------|
-| Slice 1 | Must Have | None | Not Started |
+| Slice 1 | Must Have | None | Completed |
 | Slice 2 | Must Have | Slice 1 | Not Started |
 | Slice 3 | Must Have | Slice 1 | Not Started |
 
