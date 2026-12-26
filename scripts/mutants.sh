@@ -131,6 +131,18 @@ if [[ "$BASE" == "$EMPTY_TREE" ]]; then
   LABEL="empty tree (root commit)"
 fi
 
+# cargo-mutants deletes its copies of the tree when it exits, so an
+# interrupted run leaves them behind, several GB each once built. Remove this
+# repo's once they are a day old, which spares a run still going elsewhere.
+# The six-character suffix is spelled out so that `foo` never matches the
+# copies of a repo named `foo-bar`. The trailing slash follows macOS's /tmp
+# symlink.
+SUFFIX='[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]'
+find "${TMPDIR:-/tmp}/" -mindepth 1 -maxdepth 1 -type d -mmin +1440 \
+  -name "cargo-mutants-$(basename "$REPO_ROOT")-${SUFFIX}.tmp" \
+  -exec echo "removing a stale mutation-test copy:" {} \; \
+  -exec rm -rf {} + || echo "warning: could not remove every stale copy" >&2
+
 # A full template under $TMPDIR, not `mktemp -t`: on macOS `-t` ignores
 # $TMPDIR and writes to the per-user /var/folders dir, which a sandboxed
 # session cannot write. The X's come last: BSD mktemp randomizes only a
